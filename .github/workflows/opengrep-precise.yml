@@ -17,6 +17,7 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
+  actions: read
   contents: read
   security-events: write
 
@@ -63,6 +64,9 @@ jobs:
       - name: Upload SARIF to GitHub Code Scanning
         uses: github/codeql-action/upload-sarif@v3
         if: always() && hashFiles('.opengrep-out/precise.sarif') != ''
+        # Keep the private fork test green even if Code Scanning is unavailable
+        # for this private repo; the SARIF artifact below is still uploaded.
+        continue-on-error: true
         with:
           sarif_file: .opengrep-out/precise.sarif
           category: opengrep-precise
