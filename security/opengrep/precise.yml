@@ -3238,8 +3238,6 @@ rules:
       - pattern: |
           const $ITEMS = $QUEUE.items.slice();
           ...
-          const $RUN = $ITEMS.at(-1)?.run ?? $QUEUE.lastRun;
-          ...
           const $PROMPT = buildCollectPrompt({
             ...,
             items: $ITEMS,
@@ -3248,7 +3246,6 @@ rules:
           ...
           await $FOLLOWUP({
             prompt: $PROMPT,
-            run: $RUN,
             ...,
           });
       - pattern-not-inside: |
