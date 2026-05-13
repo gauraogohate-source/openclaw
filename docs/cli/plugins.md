@@ -64,6 +64,7 @@ openclaw plugins install clawhub:<package>              # ClawHub only
 openclaw plugins install npm:<package>                  # npm only
 openclaw plugins install <package> --force              # overwrite existing install
 openclaw plugins install <package> --pin                # pin version
+openclaw plugins install <package> --acknowledge-clawhub-risk
 openclaw plugins install <package> --dangerously-force-unsafe-install
 openclaw plugins install <path>                         # local path
 openclaw plugins install <plugin>@<marketplace>         # marketplace
@@ -90,6 +91,14 @@ Bare package names are checked against ClawHub first, then npm. Treat plugin ins
   </Accordion>
   <Accordion title="--pin scope">
     `--pin` applies to npm installs only. It is not supported with `--marketplace`, because marketplace installs persist marketplace source metadata instead of an npm spec.
+  </Accordion>
+  <Accordion title="ClawHub trust checks and --acknowledge-clawhub-risk">
+    ClawHub plugin installs check the exact resolved release's ClawHub trust record before downloading the archive. If ClawHub marks that release as risky, OpenClaw prints the package, version, scan status, moderation state, and reason codes, then requires an explicit confirmation before continuing.
+
+    Non-interactive automation cannot answer that prompt, so it fails closed unless you pass `--acknowledge-clawhub-risk`. Use that flag only after reviewing the ClawHub warning for the exact package version you are installing. The flag acknowledges ClawHub registry risk; it does not bypass plugin `before_install` hook policy blocks or the built-in dangerous-code scanner.
+
+    Pending or stale ClawHub trust state may warn without requiring acknowledgement when ClawHub has not marked the release dangerous.
+
   </Accordion>
   <Accordion title="--dangerously-force-unsafe-install">
     `--dangerously-force-unsafe-install` is a break-glass option for false positives in the built-in dangerous-code scanner. It allows the install to continue even when the built-in scanner reports `critical` findings, but it does **not** bypass plugin `before_install` hook policy blocks and does **not** bypass scan failures.
@@ -137,7 +146,7 @@ openclaw plugins install npm:openclaw-codex-app-server
 openclaw plugins install npm:@scope/plugin-name@1.0.1
 ```
 
-OpenClaw downloads the package archive from ClawHub, checks the advertised plugin API / minimum gateway compatibility, then installs it through the normal archive path. Recorded installs keep their ClawHub source metadata for later updates.
+OpenClaw checks the exact release's ClawHub trust record, downloads the package archive from ClawHub, checks the advertised plugin API / minimum gateway compatibility, then installs it through the normal archive path. If ClawHub reports a risky release, interactive installs require confirmation and non-interactive installs require `--acknowledge-clawhub-risk`.
 Unversioned ClawHub installs keep an unversioned recorded spec so `openclaw plugins update` can follow newer ClawHub releases; explicit version or tag selectors such as `clawhub:pkg@1.2.3` and `clawhub:pkg@beta` remain pinned to that selector.
 
 #### Marketplace shorthand
@@ -256,6 +265,7 @@ openclaw plugins update <id-or-npm-spec>
 openclaw plugins update --all
 openclaw plugins update <id-or-npm-spec> --dry-run
 openclaw plugins update @openclaw/voice-call@beta
+openclaw plugins update openclaw-codex-app-server --acknowledge-clawhub-risk
 openclaw plugins update openclaw-codex-app-server --dangerously-force-unsafe-install
 ```
 
@@ -275,6 +285,9 @@ Updates apply to tracked plugin installs in the managed plugin index and tracked
 
     When a stored integrity hash exists and the fetched artifact hash changes, OpenClaw treats that as npm artifact drift. The interactive `openclaw plugins update` command prints the expected and actual hashes and asks for confirmation before proceeding. Non-interactive update helpers fail closed unless the caller supplies an explicit continuation policy.
 
+  </Accordion>
+  <Accordion title="ClawHub trust checks on update">
+    Updates for ClawHub-backed plugin installs check the exact target release's ClawHub trust record before downloading. Risky ClawHub releases require interactive confirmation, or `--acknowledge-clawhub-risk` in non-interactive automation.
   </Accordion>
   <Accordion title="--dangerously-force-unsafe-install on update">
     `--dangerously-force-unsafe-install` is also available on `plugins update` as a break-glass override for built-in dangerous-code scan false positives during plugin updates. It still does not bypass plugin `before_install` policy blocks or scan-failure blocking, and it only applies to plugin updates, not hook-pack updates.

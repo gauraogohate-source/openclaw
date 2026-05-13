@@ -14,6 +14,7 @@ import {
   ClawHubRequestError,
   downloadClawHubPackageArchive,
   fetchClawHubPackageDetail,
+  fetchClawHubPackageSecurity,
   fetchClawHubPackageVersion,
   normalizeClawHubSha256Integrity,
   normalizeClawHubSha256Hex,
@@ -25,6 +26,7 @@ import {
   type ClawHubPackageCompatibility,
   type ClawHubPackageDetail,
   type ClawHubPackageFamily,
+  type ClawHubPackageSecurity,
   type ClawHubPackageVersion,
 } from "../infra/clawhub.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -45,6 +47,8 @@ export const CLAWHUB_INSTALL_ERROR_CODE = {
   INCOMPATIBLE_GATEWAY: "incompatible_gateway",
   MISSING_ARCHIVE_INTEGRITY: "missing_archive_integrity",
   ARCHIVE_INTEGRITY_MISMATCH: "archive_integrity_mismatch",
+  CLAWHUB_SECURITY_UNAVAILABLE: "clawhub_security_unavailable",
+  CLAWHUB_RISK_ACKNOWLEDGEMENT_REQUIRED: "clawhub_risk_acknowledgement_required",
 } as const;
 
 export type ClawHubInstallErrorCode =
@@ -53,6 +57,13 @@ export type ClawHubInstallErrorCode =
 type PluginInstallLogger = {
   info?: (message: string) => void;
   warn?: (message: string) => void;
+};
+
+export type ClawHubRiskAcknowledgementRequest = {
+  packageName: string;
+  version: string;
+  trust: ClawHubPackageSecurity["trust"];
+  warning: string;
 };
 
 export type ClawHubPluginInstallRecordFields = {
@@ -145,7 +156,7 @@ function isClawHubInstallFailure(value: unknown): value is ClawHubInstallFailure
 
 function mapClawHubRequestError(
   error: unknown,
-  context: { stage: "package" | "version"; name: string; version?: string },
+  context: { stage: "package" | "version" | "security"; name: string; version?: string },
 ): ClawHubInstallFailure {
   if (error instanceof ClawHubRequestError && error.status === 404) {
     if (context.stage === "package") {
@@ -154,12 +165,135 @@ function mapClawHubRequestError(
         CLAWHUB_INSTALL_ERROR_CODE.PACKAGE_NOT_FOUND,
       );
     }
+    if (context.stage === "security") {
+      return buildClawHubInstallFailure(
+        `ClawHub trust state unavailable for "${context.name}@${context.version ?? "unknown"}".`,
+        CLAWHUB_INSTALL_ERROR_CODE.CLAWHUB_SECURITY_UNAVAILABLE,
+      );
+    }
     return buildClawHubInstallFailure(
       `Version not found on ClawHub: ${context.name}@${context.version ?? "unknown"}.`,
       CLAWHUB_INSTALL_ERROR_CODE.VERSION_NOT_FOUND,
     );
   }
   return buildClawHubInstallFailure(formatErrorMessage(error));
+}
+
+function normalizeTrustLabel(value: string | null | undefined): string | null {
+  return normalizeOptionalString(value)?.toLowerCase() ?? null;
+}
+
+const NON_ACKNOWLEDGEMENT_REASON_CODES = new Set([
+  "pending",
+  "pending_scan",
+  "scan_pending",
+  "stale",
+  "stale_scan",
+]);
+
+function isDangerousTrustReason(reason: string): boolean {
+  return !NON_ACKNOWLEDGEMENT_REASON_CODES.has(reason.trim().toLowerCase());
+}
+
+function shouldRequireClawHubRiskAcknowledgement(trust: ClawHubPackageSecurity["trust"]): boolean {
+  if (trust.blockedFromDownload) {
+    return true;
+  }
+  const scanStatus = normalizeTrustLabel(trust.scanStatus);
+  if (scanStatus === "malicious" || scanStatus === "suspicious") {
+    return true;
+  }
+  const moderationState = normalizeTrustLabel(trust.moderationState);
+  if (
+    moderationState === "quarantined" ||
+    moderationState === "revoked" ||
+    moderationState === "blocked"
+  ) {
+    return true;
+  }
+  return trust.reasons.some(isDangerousTrustReason);
+}
+
+function formatClawHubRiskWarning(params: {
+  packageName: string;
+  version: string;
+  trust: ClawHubPackageSecurity["trust"];
+}): string {
+  const trust = params.trust;
+  const reasons = trust.reasons.length > 0 ? trust.reasons.join(", ") : "none";
+  return [
+    `ClawHub reports risk for ${params.packageName}@${params.version}.`,
+    `Scan status: ${trust.scanStatus ?? "unknown"}.`,
+    `Moderation state: ${trust.moderationState ?? "none"}.`,
+    `Reasons: ${reasons}.`,
+    `Blocked from ClawHub download: ${trust.blockedFromDownload ? "yes" : "no"}.`,
+  ].join("\n");
+}
+
+async function enforceClawHubPackageTrust(params: {
+  packageName: string;
+  version: string;
+  baseUrl?: string;
+  token?: string;
+  timeoutMs?: number;
+  acknowledgeClawHubRisk?: boolean;
+  onClawHubRisk?: (request: ClawHubRiskAcknowledgementRequest) => boolean | Promise<boolean>;
+  logger?: PluginInstallLogger;
+}): Promise<ClawHubInstallFailure | null> {
+  let security: ClawHubPackageSecurity;
+  try {
+    security = await fetchClawHubPackageSecurity({
+      name: params.packageName,
+      version: params.version,
+      baseUrl: params.baseUrl,
+      token: params.token,
+      timeoutMs: params.timeoutMs,
+    });
+  } catch (error) {
+    return mapClawHubRequestError(error, {
+      stage: "security",
+      name: params.packageName,
+      version: params.version,
+    });
+  }
+
+  if (!shouldRequireClawHubRiskAcknowledgement(security.trust)) {
+    if (security.trust.pending || security.trust.stale) {
+      params.logger?.warn?.(
+        `ClawHub trust for ${params.packageName}@${params.version} is ${
+          security.trust.pending ? "pending" : "stale"
+        }; continuing because ClawHub did not mark this release dangerous.`,
+      );
+    }
+    return null;
+  }
+
+  const warning = formatClawHubRiskWarning({
+    packageName: params.packageName,
+    version: params.version,
+    trust: security.trust,
+  });
+  params.logger?.warn?.(warning);
+
+  if (params.acknowledgeClawHubRisk) {
+    return null;
+  }
+
+  const acknowledged = params.onClawHubRisk
+    ? await params.onClawHubRisk({
+        packageName: params.packageName,
+        version: params.version,
+        trust: security.trust,
+        warning,
+      })
+    : false;
+  if (acknowledged) {
+    return null;
+  }
+  return buildClawHubInstallFailure(
+    `ClawHub reports risk for "${params.packageName}@${params.version}". Re-run with --acknowledge-clawhub-risk if you reviewed the ClawHub warning and still want to install it.`,
+    CLAWHUB_INSTALL_ERROR_CODE.CLAWHUB_RISK_ACKNOWLEDGEMENT_REQUIRED,
+  );
 }
 
 function resolveRequestedVersion(params: {
@@ -747,6 +881,8 @@ export async function installPluginFromClawHub(
     baseUrl?: string;
     token?: string;
     logger?: PluginInstallLogger;
+    acknowledgeClawHubRisk?: boolean;
+    onClawHubRisk?: (request: ClawHubRiskAcknowledgementRequest) => boolean | Promise<boolean>;
     mode?: "install" | "update";
     extensionsDir?: string;
     timeoutMs?: number;
@@ -818,6 +954,19 @@ export async function installPluginFromClawHub(
     compatibility: versionState.compatibility,
     logger: params.logger,
   });
+  const trustFailure = await enforceClawHubPackageTrust({
+    packageName: parsed.name,
+    version: versionState.version,
+    baseUrl: params.baseUrl,
+    token: params.token,
+    timeoutMs: params.timeoutMs,
+    acknowledgeClawHubRisk: params.acknowledgeClawHubRisk,
+    onClawHubRisk: params.onClawHubRisk,
+    logger: params.logger,
+  });
+  if (trustFailure) {
+    return trustFailure;
+  }
 
   let archive;
   try {

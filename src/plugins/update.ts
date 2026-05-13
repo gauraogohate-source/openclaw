@@ -10,7 +10,7 @@ import {
 import type { UpdateChannel } from "../infra/update-channels.js";
 import { resolveUserPath } from "../utils.js";
 import { resolveBundledPluginSources } from "./bundled-sources.js";
-import { installPluginFromClawHub } from "./clawhub.js";
+import { installPluginFromClawHub, type ClawHubRiskAcknowledgementRequest } from "./clawhub.js";
 import { normalizePluginsConfig, resolveEffectiveEnableState } from "./config-state.js";
 import {
   getExternalizedBundledPluginLegacyPathSuffix,
@@ -472,6 +472,8 @@ export async function updateNpmInstalledPlugins(params: {
   timeoutMs?: number;
   dryRun?: boolean;
   dangerouslyForceUnsafeInstall?: boolean;
+  acknowledgeClawHubRisk?: boolean;
+  onClawHubRisk?: (request: ClawHubRiskAcknowledgementRequest) => boolean | Promise<boolean>;
   specOverrides?: Record<string, string>;
   onIntegrityDrift?: (params: PluginUpdateIntegrityDriftParams) => boolean | Promise<boolean>;
 }): Promise<PluginUpdateSummary> {
@@ -630,6 +632,8 @@ export async function updateNpmInstalledPlugins(params: {
                   timeoutMs: params.timeoutMs,
                   dryRun: true,
                   dangerouslyForceUnsafeInstall: params.dangerouslyForceUnsafeInstall,
+                  acknowledgeClawHubRisk: params.acknowledgeClawHubRisk,
+                  onClawHubRisk: params.onClawHubRisk,
                   expectedPluginId: pluginId,
                   logger,
                 })
@@ -735,6 +739,8 @@ export async function updateNpmInstalledPlugins(params: {
                 extensionsDir,
                 timeoutMs: params.timeoutMs,
                 dangerouslyForceUnsafeInstall: params.dangerouslyForceUnsafeInstall,
+                acknowledgeClawHubRisk: params.acknowledgeClawHubRisk,
+                onClawHubRisk: params.onClawHubRisk,
                 expectedPluginId: pluginId,
                 logger,
               })

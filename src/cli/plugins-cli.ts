@@ -28,6 +28,8 @@ export type PluginInspectOptions = {
 
 export type PluginUpdateOptions = {
   all?: boolean;
+  acknowledgeClawHubRisk?: boolean;
+  acknowledgeClawhubRisk?: boolean;
   dryRun?: boolean;
   dangerouslyForceUnsafeInstall?: boolean;
 };
@@ -732,6 +734,11 @@ export function registerPluginsCli(program: Command) {
       false,
     )
     .option(
+      "--acknowledge-clawhub-risk",
+      "Acknowledge ClawHub release trust warnings without prompting",
+      false,
+    )
+    .option(
       "--marketplace <source>",
       "Install a Claude marketplace plugin from a local repo/path or git/GitHub source",
     )
@@ -740,6 +747,8 @@ export function registerPluginsCli(program: Command) {
         raw: string,
         opts: {
           dangerouslyForceUnsafeInstall?: boolean;
+          acknowledgeClawHubRisk?: boolean;
+          acknowledgeClawhubRisk?: boolean;
           force?: boolean;
           link?: boolean;
           pin?: boolean;
@@ -747,7 +756,15 @@ export function registerPluginsCli(program: Command) {
         },
       ) => {
         const { runPluginInstallCommand } = await import("./plugins-install-command.js");
-        await runPluginInstallCommand({ raw, opts });
+        await runPluginInstallCommand({
+          raw,
+          opts: {
+            ...opts,
+            acknowledgeClawHubRisk: Boolean(
+              opts.acknowledgeClawHubRisk ?? opts.acknowledgeClawhubRisk,
+            ),
+          },
+        });
       },
     );
 
@@ -762,9 +779,22 @@ export function registerPluginsCli(program: Command) {
       "Bypass built-in dangerous-code update blocking for plugins (plugin hooks may still block)",
       false,
     )
+    .option(
+      "--acknowledge-clawhub-risk",
+      "Acknowledge ClawHub release trust warnings without prompting",
+      false,
+    )
     .action(async (id: string | undefined, opts: PluginUpdateOptions) => {
       const { runPluginUpdateCommand } = await import("./plugins-update-command.js");
-      await runPluginUpdateCommand({ id, opts });
+      await runPluginUpdateCommand({
+        id,
+        opts: {
+          ...opts,
+          acknowledgeClawHubRisk: Boolean(
+            opts.acknowledgeClawHubRisk ?? opts.acknowledgeClawhubRisk,
+          ),
+        },
+      });
     });
 
   plugins

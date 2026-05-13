@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const parseClawHubPluginSpecMock = vi.fn();
 const fetchClawHubPackageDetailMock = vi.fn();
 const fetchClawHubPackageVersionMock = vi.fn();
+const fetchClawHubPackageSecurityMock = vi.fn();
 const downloadClawHubPackageArchiveMock = vi.fn();
 const archiveCleanupMock = vi.fn();
 const resolveLatestVersionFromPackageMock = vi.fn();
@@ -22,6 +23,7 @@ vi.mock("../infra/clawhub.js", async () => {
     parseClawHubPluginSpec: (...args: unknown[]) => parseClawHubPluginSpecMock(...args),
     fetchClawHubPackageDetail: (...args: unknown[]) => fetchClawHubPackageDetailMock(...args),
     fetchClawHubPackageVersion: (...args: unknown[]) => fetchClawHubPackageVersionMock(...args),
+    fetchClawHubPackageSecurity: (...args: unknown[]) => fetchClawHubPackageSecurityMock(...args),
     downloadClawHubPackageArchive: (...args: unknown[]) =>
       downloadClawHubPackageArchiveMock(...args),
     resolveLatestVersionFromPackage: (...args: unknown[]) =>
@@ -172,6 +174,7 @@ describe("installPluginFromClawHub", () => {
     parseClawHubPluginSpecMock.mockReset();
     fetchClawHubPackageDetailMock.mockReset();
     fetchClawHubPackageVersionMock.mockReset();
+    fetchClawHubPackageSecurityMock.mockReset();
     downloadClawHubPackageArchiveMock.mockReset();
     archiveCleanupMock.mockReset();
     resolveLatestVersionFromPackageMock.mockReset();
@@ -207,6 +210,24 @@ describe("installPluginFromClawHub", () => {
         },
       },
     });
+    fetchClawHubPackageSecurityMock.mockResolvedValue({
+      package: {
+        name: "demo",
+        displayName: "Demo",
+        family: "code-plugin",
+      },
+      release: {
+        version: "2026.3.22",
+      },
+      trust: {
+        scanStatus: "clean",
+        moderationState: null,
+        blockedFromDownload: false,
+        reasons: [],
+        pending: false,
+        stale: false,
+      },
+    });
     downloadClawHubPackageArchiveMock.mockResolvedValue({
       archivePath: "/tmp/clawhub-demo/archive.zip",
       integrity: DEMO_ARCHIVE_INTEGRITY,
@@ -240,6 +261,13 @@ describe("installPluginFromClawHub", () => {
       version: "2026.3.22",
       archivePath: "/tmp/clawhub-demo/archive.zip",
     });
+    expect(fetchClawHubPackageSecurityMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: "demo",
+        version: "2026.3.22",
+        baseUrl: "https://clawhub.ai",
+      }),
+    );
     expectSuccessfulClawHubInstall(result);
     expect(logger.info).toHaveBeenCalledWith("ClawHub code-plugin demo@2026.3.22 channel=official");
     expect(logger.info).toHaveBeenCalledWith(
@@ -247,6 +275,140 @@ describe("installPluginFromClawHub", () => {
     );
     expect(logger.warn).not.toHaveBeenCalled();
     expect(archiveCleanupMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("requires acknowledgement before downloading ClawHub releases blocked by trust state", async () => {
+    fetchClawHubPackageSecurityMock.mockResolvedValueOnce({
+      package: {
+        name: "demo",
+        displayName: "Demo",
+        family: "code-plugin",
+      },
+      release: {
+        version: "2026.3.22",
+      },
+      trust: {
+        scanStatus: "malicious",
+        moderationState: "quarantined",
+        blockedFromDownload: true,
+        reasons: ["malicious_scan", "manual_quarantine"],
+        pending: false,
+        stale: false,
+      },
+    });
+    const logger = createLoggerSpies();
+
+    const result = await installPluginFromClawHub({
+      spec: "clawhub:demo",
+      baseUrl: "https://clawhub.ai",
+      logger,
+    });
+
+    expect(result).toMatchObject({
+      ok: false,
+      code: "clawhub_risk_acknowledgement_required",
+    });
+    expect(downloadClawHubPackageArchiveMock).not.toHaveBeenCalled();
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining("ClawHub reports risk for demo@2026.3.22"),
+    );
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining("malicious_scan"));
+  });
+
+  it("continues risky ClawHub installs after caller acknowledgement", async () => {
+    fetchClawHubPackageSecurityMock.mockResolvedValueOnce({
+      package: {
+        name: "demo",
+        displayName: "Demo",
+        family: "code-plugin",
+      },
+      release: {
+        version: "2026.3.22",
+      },
+      trust: {
+        scanStatus: "suspicious",
+        moderationState: null,
+        blockedFromDownload: false,
+        reasons: ["suspicious_scan"],
+        pending: false,
+        stale: false,
+      },
+    });
+    const onClawHubRisk = vi.fn(async () => true);
+
+    const result = await installPluginFromClawHub({
+      spec: "clawhub:demo",
+      baseUrl: "https://clawhub.ai",
+      onClawHubRisk,
+    });
+
+    expectSuccessfulClawHubInstall(result);
+    expect(onClawHubRisk).toHaveBeenCalledWith(
+      expect.objectContaining({
+        packageName: "demo",
+        version: "2026.3.22",
+        warning: expect.stringContaining("suspicious_scan"),
+      }),
+    );
+    expect(downloadClawHubPackageArchiveMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("continues clean stale ClawHub trust without requiring acknowledgement", async () => {
+    fetchClawHubPackageSecurityMock.mockResolvedValueOnce({
+      package: {
+        name: "demo",
+        displayName: "Demo",
+        family: "code-plugin",
+      },
+      release: {
+        version: "2026.3.22",
+      },
+      trust: {
+        scanStatus: "clean",
+        moderationState: null,
+        blockedFromDownload: false,
+        reasons: [],
+        pending: false,
+        stale: true,
+      },
+    });
+    const logger = createLoggerSpies();
+    const onClawHubRisk = vi.fn(async () => false);
+
+    const result = await installPluginFromClawHub({
+      spec: "clawhub:demo",
+      baseUrl: "https://clawhub.ai",
+      logger,
+      onClawHubRisk,
+    });
+
+    expectSuccessfulClawHubInstall(result);
+    expect(onClawHubRisk).not.toHaveBeenCalled();
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining("continuing because ClawHub did not mark this release dangerous"),
+    );
+  });
+
+  it("does not fall back or download when exact release trust is unavailable", async () => {
+    fetchClawHubPackageSecurityMock.mockRejectedValueOnce(
+      new ClawHubRequestError({
+        path: "/api/v1/packages/demo/versions/2026.3.22/security",
+        status: 404,
+        body: "Not found",
+      }),
+    );
+
+    const result = await installPluginFromClawHub({
+      spec: "clawhub:demo",
+      baseUrl: "https://clawhub.ai",
+    });
+
+    expect(result).toMatchObject({
+      ok: false,
+      code: "clawhub_security_unavailable",
+      error: 'ClawHub trust state unavailable for "demo@2026.3.22".',
+    });
+    expect(downloadClawHubPackageArchiveMock).not.toHaveBeenCalled();
   });
 
   it("installs when ClawHub advertises a wildcard plugin API range", async () => {

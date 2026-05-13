@@ -82,6 +82,12 @@ Site: [clawhub.ai](https://clawhub.ai)
     incompatible hosts fail closed early instead of partially installing
     the package.
 
+    ClawHub plugin installs and updates also check the exact resolved
+    release's trust record before download. Risky releases print ClawHub's
+    scan status, moderation state, and reason codes, then require
+    confirmation; non-interactive automation can continue only with
+    `--acknowledge-clawhub-risk`.
+
   </Tab>
 </Tabs>
 

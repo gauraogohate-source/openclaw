@@ -106,6 +106,27 @@ export type ClawHubPackageVersion = {
   } | null;
 };
 
+export type ClawHubPackageSecurity = {
+  package: {
+    name?: string;
+    displayName?: string;
+    family?: ClawHubPackageFamily;
+  } | null;
+  release: {
+    version?: string;
+    id?: string;
+    sha256hash?: string | null;
+  } | null;
+  trust: {
+    scanStatus?: string | null;
+    moderationState?: string | null;
+    blockedFromDownload: boolean;
+    reasons: string[];
+    pending: boolean;
+    stale: boolean;
+  };
+};
+
 export type ClawHubPackageSearchResult = {
   score: number;
   package: ClawHubPackageListItem;
@@ -423,6 +444,83 @@ async function fetchJson<T>(params: ClawHubRequestParams): Promise<T> {
   return (await response.json()) as T;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
+
+function optionalString(value: unknown): string | undefined {
+  const normalized = normalizeOptionalString(value);
+  return normalized ?? undefined;
+}
+
+function optionalNullableString(value: unknown): string | null | undefined {
+  if (value === null) {
+    return null;
+  }
+  return optionalString(value);
+}
+
+function optionalPackageFamily(value: unknown): ClawHubPackageFamily | undefined {
+  return value === "skill" || value === "code-plugin" || value === "bundle-plugin"
+    ? value
+    : undefined;
+}
+
+function requiredBooleanField(record: Record<string, unknown>, key: string): boolean {
+  const value = record[key];
+  if (typeof value !== "boolean") {
+    throw new Error(`Invalid ClawHub package security response: trust.${key} must be boolean.`);
+  }
+  return value;
+}
+
+function requiredStringArrayField(record: Record<string, unknown>, key: string): string[] {
+  const value = record[key];
+  if (!Array.isArray(value)) {
+    throw new Error(`Invalid ClawHub package security response: trust.${key} must be an array.`);
+  }
+  if (!value.every((item) => typeof item === "string")) {
+    throw new Error(
+      `Invalid ClawHub package security response: trust.${key} must contain only strings.`,
+    );
+  }
+  return value.filter((item) => item.trim().length > 0);
+}
+
+function parseClawHubPackageSecurity(value: unknown): ClawHubPackageSecurity {
+  const root = isRecord(value) ? value : {};
+  const packageRecord = isRecord(root.package) ? root.package : null;
+  const releaseRecord = isRecord(root.release) ? root.release : null;
+  if (!isRecord(root.trust)) {
+    throw new Error("Invalid ClawHub package security response: trust must be an object.");
+  }
+  const trustRecord = root.trust;
+  return {
+    package: packageRecord
+      ? {
+          name: optionalString(packageRecord.name),
+          displayName: optionalString(packageRecord.displayName),
+          family: optionalPackageFamily(packageRecord.family),
+        }
+      : null,
+    release: releaseRecord
+      ? {
+          version: optionalString(releaseRecord.version),
+          id: optionalString(releaseRecord.id),
+          sha256hash: optionalNullableString(releaseRecord.sha256hash),
+        }
+      : null,
+    trust: {
+      scanStatus: optionalNullableString(trustRecord.scanStatus),
+      moderationState: optionalNullableString(trustRecord.moderationState),
+      blockedFromDownload: requiredBooleanField(trustRecord, "blockedFromDownload"),
+      reasons: requiredStringArrayField(trustRecord, "reasons"),
+      pending: requiredBooleanField(trustRecord, "pending"),
+      stale: requiredBooleanField(trustRecord, "stale"),
+    },
+  };
+}
+
 export function resolveClawHubBaseUrl(baseUrl?: string): string {
   return normalizeBaseUrl(baseUrl);
 }
@@ -500,6 +598,26 @@ export async function fetchClawHubPackageVersion(params: {
     timeoutMs: params.timeoutMs,
     fetchImpl: params.fetchImpl,
   });
+}
+
+export async function fetchClawHubPackageSecurity(params: {
+  name: string;
+  version: string;
+  baseUrl?: string;
+  token?: string;
+  timeoutMs?: number;
+  fetchImpl?: FetchLike;
+}): Promise<ClawHubPackageSecurity> {
+  const result = await fetchJson<unknown>({
+    baseUrl: params.baseUrl,
+    path: `/api/v1/packages/${encodeURIComponent(params.name)}/versions/${encodeURIComponent(
+      params.version,
+    )}/security`,
+    token: params.token,
+    timeoutMs: params.timeoutMs,
+    fetchImpl: params.fetchImpl,
+  });
+  return parseClawHubPackageSecurity(result);
 }
 
 export async function searchClawHubPackages(params: {
