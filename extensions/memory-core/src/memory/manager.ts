@@ -365,8 +365,8 @@ export class MemoryIndexManager extends MemoryManagerEmbeddingOps implements Mem
       Math.max(1, Math.floor(maxResults * hybrid.candidateMultiplier)),
     );
 
-    // FTS-only mode: no embedding provider available
-    if (!this.provider) {
+    // FTS-only mode: no embedding provider available, or vector indexing/search is disabled.
+    if (!this.provider || !this.settings.store.vector.enabled) {
       if (!this.fts.enabled || !this.fts.available) {
         log.warn("memory search: no provider and FTS unavailable");
         return [];
@@ -560,8 +560,10 @@ export class MemoryIndexManager extends MemoryManagerEmbeddingOps implements Mem
       return [];
     }
     const sourceFilter = this.buildSourceFilter(undefined, sourceFilterList);
-    // In FTS-only mode (no provider), search all models; otherwise filter by current provider's model
-    const providerModel = this.provider?.model;
+    // In FTS-only mode, search all models. Vector-disabled indexes use the
+    // synthetic "fts-only" model, so filtering by the embedding provider model
+    // would hide valid lexical hits.
+    const providerModel = this.settings.store.vector.enabled ? this.provider?.model : undefined;
     const results = await searchKeyword({
       db: this.db,
       ftsTable: FTS_TABLE,
